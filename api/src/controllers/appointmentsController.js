@@ -1,5 +1,26 @@
 import banco from '../db.js';
 
+// Treat appointment timestamps as local wall-clock values. Parsing a SQL
+// datetime with `new Date()` makes it depend on the API host timezone and can
+// shift the appointment when the edit is saved on another timezone.
+function lerDataHorario(valor) {
+  const correspondencia = typeof valor === 'string'
+    && valor.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!correspondencia) return null;
+  const [, anoTexto, mesTexto, diaTexto, horaTexto, minutoTexto, segundoTexto = '00'] = correspondencia;
+  const partes = [anoTexto, mesTexto, diaTexto, horaTexto, minutoTexto, segundoTexto].map(Number);
+  const [ano, mes, dia, hora, minuto, segundo] = partes;
+  const data = new Date(Date.UTC(ano, mes - 1, dia, hora, minuto, segundo));
+  if (data.getUTCFullYear() !== ano || data.getUTCMonth() !== mes - 1 || data.getUTCDate() !== dia
+    || hora > 23 || minuto > 59 || segundo > 59) return null;
+  return `${anoTexto}-${mesTexto}-${diaTexto} ${horaTexto}:${minutoTexto}:${segundoTexto}`;
+}
+
+async function horarioFuturo(dataHorario) {
+  const [linhas] = await banco.execute('SELECT ? > NOW() AS futuro', [dataHorario]);
+  return Boolean(linhas[0]?.futuro);
+}
+
 async function consultarAgendamentos(requisicao) {
   const consulta = `SELECT a.id, a.usuario_id, a.servico_id, a.data_horario, a.situacao, a.observacoes,
     s.nome AS nome_servico, s.duracao_minutos, s.preco, u.nome AS nome_cliente
@@ -22,8 +43,8 @@ async function listar(requisicao, resposta, proximo) {
 async function criar(requisicao, resposta, proximo) {
   try {
     const { servicoId, dataHorario, observacoes, clienteId } = requisicao.body;
-    const data = new Date(dataHorario);
-    if (!Number.isInteger(Number(servicoId)) || !dataHorario || Number.isNaN(data.getTime()) || data <= new Date()) {
+    const dataAgendamento = lerDataHorario(dataHorario);
+    if (!Number.isInteger(Number(servicoId)) || !dataAgendamento || !await horarioFuturo(dataAgendamento)) {
       return resposta.status(400).json({ erro: 'Escolha um serviço e uma data futura válida.' });
     }
     const [servicos] = await banco.execute(
@@ -45,7 +66,7 @@ async function criar(requisicao, resposta, proximo) {
     }
     const [resultado] = await banco.execute(
       'INSERT INTO agendamentos (usuario_id, servico_id, data_horario, observacoes) VALUES (?, ?, ?, ?)',
-      [usuarioId, servicoId, data, observacoes?.trim() || null],
+      [usuarioId, servicoId, dataAgendamento, observacoes?.trim() || null],
     );
     return resposta.status(201).json({ id: resultado.insertId, mensagem: 'Agendamento criado.' });
   } catch (erro) {
@@ -75,8 +96,8 @@ async function atualizar(requisicao, resposta, proximo) {
     }
 
     const novoServicoId = servicoId ?? agendamento.servico_id;
-    const novaData = dataHorario ? new Date(dataHorario) : new Date(agendamento.data_horario);
-    if (Number.isNaN(novaData.getTime()) || novaData <= new Date()) {
+    const dataAgendamento = dataHorario ? lerDataHorario(dataHorario) : lerDataHorario(agendamento.data_horario);
+    if (!dataAgendamento || !await horarioFuturo(dataAgendamento)) {
       return resposta.status(400).json({ erro: 'Escolha uma data futura válida.' });
     }
     const [servicos] = await banco.execute(
@@ -87,12 +108,12 @@ async function atualizar(requisicao, resposta, proximo) {
     const [conflitos] = await banco.execute(`SELECT a.id FROM agendamentos a JOIN servicos s ON s.id = a.servico_id
       WHERE a.situacao = 'confirmado' AND a.id <> ? AND a.data_horario < DATE_ADD(?, INTERVAL ? MINUTE)
       AND DATE_ADD(a.data_horario, INTERVAL s.duracao_minutos MINUTE) > ?`,
-    [agendamento.id, novaData, servicos[0].duracao_minutos, novaData]);
+    [agendamento.id, dataAgendamento, servicos[0].duracao_minutos, dataAgendamento]);
     if (conflitos.length) return resposta.status(409).json({ erro: 'Este horário já está ocupado. Escolha outro.' });
 
     await banco.execute(
       'UPDATE agendamentos SET usuario_id = ?, servico_id = ?, data_horario = ?, observacoes = ? WHERE id = ?',
-      [usuarioId, novoServicoId, novaData, observacoes?.trim() ?? agendamento.observacoes, agendamento.id],
+      [usuarioId, novoServicoId, dataAgendamento, observacoes?.trim() ?? agendamento.observacoes, agendamento.id],
     );
     return resposta.json({ mensagem: 'Agendamento atualizado.' });
   } catch (erro) {
