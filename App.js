@@ -93,13 +93,13 @@ function PainelAdministrador({ sessao, clientes, servicos, agendamentos, requisi
     if (!clienteId || !servicoId || !dataValida || !horarioValido || dataInformada <= new Date()) {
       Alert.alert('Confira os campos', 'Selecione cliente e serviço e informe data AAAA-MM-DD e horário HH:MM.'); return;
     }
-    setSalvando(true);
+    definirSalvando(true);
     try {
       const caminho = edicao ? `/agendamentos/${edicao.id}` : '/agendamentos';
       await requisitar(caminho, { method: edicao ? 'PUT' : 'POST', body: JSON.stringify({ clienteId, servicoId, dataHorario: `${data} ${horario}:00` }) });
       definirAgendamentoClienteId(String(clienteId)); definirModalVisivel(false); await atualizarLista();
     } catch (erro) { Alert.alert('Não foi possível salvar', erro.message); }
-    finally { setSalvando(false); }
+    finally { definirSalvando(false); }
   };
   const atualizarSituacao = async (agendamento, situacao) => {
     try { await requisitar(`/agendamentos/${agendamento.id}`, { method: 'PATCH', body: JSON.stringify({ situacao }) }); await atualizarLista(); }
